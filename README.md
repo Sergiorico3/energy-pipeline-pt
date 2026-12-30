@@ -87,7 +87,7 @@ Testes genéricos (`not_null`, `accepted_values`) e três testes SQL próprios:
 Pré-requisitos: Docker Desktop e Git.
 
 ```bash
-git clone https://github.com/<utilizador>/energy-pipeline-pt.git
+git clone https://github.com/sergiorico3/energy-pipeline-pt.git
 cd energy-pipeline-pt
 docker-compose up airflow-init
 docker-compose up -d
