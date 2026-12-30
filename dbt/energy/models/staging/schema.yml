@@ -1,0 +1,52 @@
+
+version: 2
+
+sources:
+  - name: energy
+    description: Dados brutos de produção elétrica provenientes da API da REN.
+    schema: main
+    tables:
+      - name: raw_production
+        description: Registos de produção e outras séries energéticas em intervalos de 15 minutos.
+        columns:
+          - name: date
+            tests:
+              - not_null
+          - name: hour
+            tests:
+              - not_null
+          - name: source
+            tests:
+              - not_null
+          - name: value_mw
+
+models:
+  - name: stg_production
+    description: Dados REN preparados e normalizados para análise.
+    columns:
+      - name: date
+        tests:
+          - not_null
+      - name: hour
+        tests:
+          - not_null
+      - name: source
+        tests:
+          - not_null
+  - name: int_production_classified
+    description: Dados de produção classificados por tipo de fonte energética.
+    columns:
+      - name: source_type
+        tests:
+          - not_null
+          - accepted_values:
+              values:
+                - renewable
+                - fossil
+                - other_generation
+                - storage_discharge
+                - storage_consumption
+                - consumption
+                - import
+                - export
+                - unclassified

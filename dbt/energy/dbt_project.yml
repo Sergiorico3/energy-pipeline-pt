@@ -1,0 +1,20 @@
+
+name: energy
+version: '1.0.0'
+config-version: 2
+
+profile: energy
+
+model-paths: ["models"]
+
+target-path: "target"
+clean-targets:
+  - "target"
+  - "dbt_packages"
+
+models:
+  energy:
+    staging:
+      +materialized: view
+    marts:
+      +materialized: table

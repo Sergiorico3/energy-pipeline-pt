@@ -1,0 +1,23 @@
+# Data e base de dados local
+data/
+
+# Logs do Airflow
+logs/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.env
+venv/
+.venv/
+
+# dbt
+dbt/target/
+dbt/energy/target/
+dbt/energy/dbt_packages/
+dbt/.user.yml
+
+# OS
+.DS_Store
+Thumbs.db
