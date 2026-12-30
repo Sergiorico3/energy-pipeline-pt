@@ -31,9 +31,11 @@ def fetch_production_data(date: str):
 def parse_response(data, date: str):
     """
     A API devolve:
-      - xAxis.categories: horas ['00:00', '00:15', ...] (96 pontos)
-      - series: lista de fontes, cada uma com um array 'data' de 96 valores
-    Resultado: uma linha por (data, hora, fonte) com o valor em MW.
+      - xAxis.categories: horas locais ['00:00', '00:15', ...]
+      - series: lista de fontes, cada uma com um array 'data'
+    Um dia tem normalmente 96 intervalos; na mudança para a hora de inverno
+    tem 100 e as horas entre 01:00 e 01:45 repetem-se. Por isso guardamos a
+    posição do intervalo no dia (interval_index), que nunca se repete.
     """
     hours = data.get("xAxis", {}).get("categories", [])
     records = []
@@ -42,6 +44,7 @@ def parse_response(data, date: str):
         for i, value in enumerate(serie.get("data", [])):
             records.append({
                 "date": date,
+                "interval_index": i,
                 "hour": hours[i] if i < len(hours) else None,
                 "source": name,
                 "value_mw": value,
@@ -49,6 +52,22 @@ def parse_response(data, date: str):
     logger.info(f"Parsed {len(records)} registos para {date}")
     return records
 
+
+def ensure_schema(con):
+    """Cria a tabela, ou acrescenta interval_index a uma tabela antiga."""
+    con.execute("""
+        CREATE TABLE IF NOT EXISTS raw_production (
+            date           DATE,
+            hour           VARCHAR,
+            source         VARCHAR,
+            value_mw       DOUBLE,
+            ingested_at    TIMESTAMP,
+            interval_index INTEGER
+        )
+    """)
+    columns = [row[1] for row in con.execute("PRAGMA table_info('raw_production')").fetchall()]
+    if "interval_index" not in columns:
+        con.execute("ALTER TABLE raw_production ADD COLUMN interval_index INTEGER")
 
 
 def load_to_raw(records, date: str, db_path: str = DB_PATH):
@@ -64,36 +83,20 @@ def load_to_raw(records, date: str, db_path: str = DB_PATH):
     con = duckdb.connect(db_path)
 
     try:
-        con.execute("""
-            CREATE TABLE IF NOT EXISTS raw_production (
-                date        DATE,
-                hour        VARCHAR,
-                source      VARCHAR,
-                value_mw    DOUBLE,
-                ingested_at TIMESTAMP
-            )
-        """)
-
+        ensure_schema(con)
         con.register("production_df", df)
-
         con.execute("BEGIN TRANSACTION")
 
         try:
-            con.execute(
-                "DELETE FROM raw_production WHERE date = ?",
-                [date]
-            )
-
+            con.execute("DELETE FROM raw_production WHERE date = ?", [date])
             con.execute("""
                 INSERT INTO raw_production
-                    (date, hour, source, value_mw, ingested_at)
+                    (date, interval_index, hour, source, value_mw, ingested_at)
                 SELECT
-                    date, hour, source, value_mw, ingested_at
+                    date, interval_index, hour, source, value_mw, ingested_at
                 FROM production_df
             """)
-
             con.execute("COMMIT")
-
         except Exception:
             con.execute("ROLLBACK")
             raise
@@ -105,14 +108,35 @@ def load_to_raw(records, date: str, db_path: str = DB_PATH):
         con.close()
 
 
+def ingest_date(date: str, db_path: str = DB_PATH):
+    """Extrai e carrega um dia."""
+    data = fetch_production_data(date=date)
+    return load_to_raw(parse_response(data, date=date), date=date, db_path=db_path)
+
+
+def backfill_interval_index(db_path: str = DB_PATH):
+    """Recarrega os dias que ainda não têm interval_index."""
+    con = duckdb.connect(db_path)
+    try:
+        ensure_schema(con)
+        dates = [str(row[0]) for row in con.execute(
+            "SELECT DISTINCT date FROM raw_production "
+            "WHERE interval_index IS NULL ORDER BY date"
+        ).fetchall()]
+    finally:
+        con.close()
+
+    total = sum(ingest_date(date, db_path=db_path) for date in dates)
+    print(f"Recarregados {len(dates)} dias ({total} registos)")
+    return total
+
 
 def run_ingestion(days_back: int = 1):
     """Extrai e carrega os últimos N dias (começando em ontem)."""
     total = 0
     for i in range(days_back):
         date = (datetime.utcnow().date() - timedelta(days=i + 1)).isoformat()
-        data = fetch_production_data(date=date)
-        total += load_to_raw(parse_response(data, date=date), date=date)
+        total += ingest_date(date)
     return total
 
 

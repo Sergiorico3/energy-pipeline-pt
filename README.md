@@ -2,10 +2,11 @@
 
 Pipeline de dados que extrai, transforma, valida e visualiza a produção de energia elétrica em Portugal, usando dados públicos da REN (Redes Energéticas Nacionais). Corre localmente, com Docker Compose.
 
-<!-- Depois de guardares as imagens em docs/images/, retira este comentário:
-![Dashboard](docs/images/dashboard.png)
-![Linhagem dbt](docs/images/lineage.png)
--->
+## Dashboard
+
+![Gráfico 1 do dashboard](docs/images/dashboard-1.png)
+![Gráfico 2 do dashboard](docs/images/dashboard-2.png)
+![Gráfico 3 do dashboard](docs/images/dashboard-3.png)
 
 ## Arquitetura
 
@@ -27,7 +28,7 @@ REN API → Python → DuckDB (raw) → dbt (transformação e testes) → Strea
 
 Endpoint: `https://servicebus.ren.pt/datahubapi/electricity/ElectricityProductionBreakdownDaily`
 
-Cada dia tem 15 séries × 96 intervalos de 15 minutos = 1.440 registos. A tabela de origem é `raw_production` (`date`, `hour`, `source`, `value_mw`, `ingested_at`).
+Um dia normal tem 15 séries × 96 intervalos de 15 minutos = 1.440 registos. No dia em que os relógios recuam tem 100 intervalos, ou seja, 1.500 registos. A tabela de origem é `raw_production` (`date`, `interval_index`, `hour`, `source`, `value_mw`, `ingested_at`).
 
 ## Pipeline
 
@@ -42,9 +43,13 @@ ingest_ren_data >> dbt_run >> dbt_test
 | Camada | Modelo | Função |
 |---|---|---|
 | Staging | `stg_production` | Normaliza tipos e converte a hora para `TIME` |
-| Intermediate | `int_production_classified` | Classifica as 15 séries e marca a produção primária |
-| Marts | `mart_energy_production` | Junta data e hora num timestamp |
+| Intermediate | `int_production_classified` | Cria o timestamp, classifica as séries e marca a produção primária |
+| Marts | `mart_energy_production` | Detalhe por intervalo, já classificado |
 | Marts | `mart_daily_energy` | Energia diária (MWh) e percentagem renovável |
+
+### Linhagem
+
+![Linhagem dbt](docs/images/lineage.png)
 
 ### Classificação das séries
 
@@ -63,7 +68,7 @@ ingest_ren_data >> dbt_run >> dbt_test
 
 Testes genéricos (`not_null`, `accepted_values`) e três testes SQL próprios:
 
-- Não há duplicados por data, hora e fonte.
+- Não há duplicados por data, `interval_index` e fonte.
 - Não há fontes sem classificação.
 - Não há valores de produção negativos.
 
@@ -73,6 +78,7 @@ Testes genéricos (`not_null`, `accepted_values`) e três testes SQL próprios:
 - **LocalExecutor:** suficiente para um DAG diário com três tarefas, sem Redis nem Celery.
 - **Carga idempotente por dia:** os registos de uma data são apagados antes de serem reinseridos, por isso reprocessar não duplica dados.
 - **Camadas no dbt:** separam a limpeza, as regras de negócio e as agregações.
+- **Mudança da hora:** no dia em que os relógios recuam há uma hora repetida, detetada por um teste de unicidade. Cada medição é identificada por data, `interval_index` (posição do intervalo no dia) e fonte. A coluna `timestamp` é hora local e, por isso, repete-se nesse dia.
 - **Energia:** `MWh = MW × 0,25`, assumindo que cada valor é a potência média do intervalo de 15 minutos.
 - **Percentagem renovável:** renovável sobre a produção primária total (renovável, fóssil e outra). Exclui importação, exportação, consumo e armazenamento.
 
@@ -100,6 +106,7 @@ Para carregar os últimos 30 dias e transformar os dados:
 ```bash
 docker-compose exec airflow-scheduler python -c "from ingestion.ren_client import run_ingestion; run_ingestion(days_back=30)"
 docker-compose exec airflow-scheduler dbt run --project-dir /opt/airflow/dbt/energy --profiles-dir /opt/airflow/dbt/energy
+docker-compose exec airflow-scheduler dbt test --project-dir /opt/airflow/dbt/energy --profiles-dir /opt/airflow/dbt/energy
 ```
 
 Documentação dbt (http://localhost:8081):
@@ -152,11 +159,6 @@ Esta secção descreve como o pipeline poderia passar para AWS.
 - Evitar muitos ficheiros pequenos no S3, que prejudicam as consultas.
 - Adaptar SQL e configuração do dbt ao Athena.
 - Definir alertas de orçamento antes de criar recursos.
-
-## Próximos passos
-
-- [ ] GitHub Actions para executar os testes dbt
-- [ ] Migração gradual para AWS
 
 ## Fonte de dados
 

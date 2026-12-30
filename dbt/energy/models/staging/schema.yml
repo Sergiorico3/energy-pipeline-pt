@@ -1,4 +1,3 @@
-
 version: 2
 
 sources:
@@ -25,6 +24,10 @@ models:
     description: Dados REN preparados e normalizados para análise.
     columns:
       - name: date
+        tests:
+          - not_null
+      - name: interval_index
+        description: Posição do intervalo de 15 minutos dentro do dia (começa em 0).
         tests:
           - not_null
       - name: hour

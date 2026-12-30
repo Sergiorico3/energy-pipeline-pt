@@ -1,6 +1,6 @@
 select
     date,
-    hour,
+    interval_index,
     source,
     count(*) as total
 
@@ -8,7 +8,7 @@ from {{ ref('stg_production') }}
 
 group by
     date,
-    hour,
+    interval_index,
     source
 
 having count(*) > 1
