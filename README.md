@@ -1,95 +1,163 @@
 # 🇵🇹 Portuguese Energy Pipeline
 
-Pipeline de dados que extrai, transforma e visualiza a produção de energia elétrica em Portugal, usando dados públicos do REN (Redes Energéticas Nacionais).
+Pipeline de dados que extrai, transforma, valida e visualiza a produção de energia elétrica em Portugal, usando dados públicos da REN (Redes Energéticas Nacionais). Corre localmente, com Docker Compose.
+
+<!-- Depois de guardares as imagens em docs/images/, retira este comentário:
+![Dashboard](docs/images/dashboard.png)
+![Linhagem dbt](docs/images/lineage.png)
+-->
 
 ## Arquitetura
 
 ```
-REN API → Python (ingestão) → DuckDB (raw) → dbt (transformações) → Streamlit (dashboard)
-                ↓
-           Apache Airflow (orquestração)
+REN API → Python → DuckDB (raw) → dbt (transformação e testes) → Streamlit + Plotly
+             └──────── Apache Airflow ────────┘
 ```
-
-## Stack
 
 | Camada | Tecnologia |
 |---|---|
-| Ingestão | Python + Requests |
-| Orquestração | Apache Airflow |
-| Data Warehouse | DuckDB |
-| Transformações | dbt |
-| Dashboard | Streamlit |
-| Infraestrutura | Docker |
+| Ingestão | Python (Requests, Pandas) |
+| Orquestração | Apache Airflow (LocalExecutor) |
+| Armazenamento | DuckDB |
+| Transformação e qualidade | dbt |
+| Visualização | Streamlit, Plotly |
+| Infraestrutura | Docker Compose |
 
-## Estrutura do Projeto
+## Dados
+
+Endpoint: `https://servicebus.ren.pt/datahubapi/electricity/ElectricityProductionBreakdownDaily`
+
+Cada dia tem 15 séries × 96 intervalos de 15 minutos = 1.440 registos. A tabela de origem é `raw_production` (`date`, `hour`, `source`, `value_mw`, `ingested_at`).
+
+## Pipeline
+
+O DAG `energy_pipeline_pt` corre diariamente às 06:00 UTC e processa o dia anterior:
+
+```
+ingest_ren_data >> dbt_run >> dbt_test
+```
+
+### Modelos dbt
+
+| Camada | Modelo | Função |
+|---|---|---|
+| Staging | `stg_production` | Normaliza tipos e converte a hora para `TIME` |
+| Intermediate | `int_production_classified` | Classifica as 15 séries e marca a produção primária |
+| Marts | `mart_energy_production` | Junta data e hora num timestamp |
+| Marts | `mart_daily_energy` | Energia diária (MWh) e percentagem renovável |
+
+### Classificação das séries
+
+| Tipo | Séries |
+|---|---|
+| `renewable` | Hídrica, Solar, Eólica, Biomassa, Ondas |
+| `fossil` | Gás Natural, Carvão |
+| `other_generation` | Outra Térmica |
+| `storage_discharge` | Injeção de Baterias |
+| `storage_consumption` | Bombagem, Consumo Baterias |
+| `consumption` | Consumo, Consumo + Armazenamento |
+| `import` | Importação |
+| `export` | Exportação |
+
+### Qualidade dos dados
+
+Testes genéricos (`not_null`, `accepted_values`) e três testes SQL próprios:
+
+- Não há duplicados por data, hora e fonte.
+- Não há fontes sem classificação.
+- Não há valores de produção negativos.
+
+## Decisões técnicas
+
+- **DuckDB:** motor analítico embebido, sem servidor nem custos. Aceita um único processo de escrita de cada vez, por isso o DAG limita a execução a uma tarefa em simultâneo.
+- **LocalExecutor:** suficiente para um DAG diário com três tarefas, sem Redis nem Celery.
+- **Carga idempotente por dia:** os registos de uma data são apagados antes de serem reinseridos, por isso reprocessar não duplica dados.
+- **Camadas no dbt:** separam a limpeza, as regras de negócio e as agregações.
+- **Energia:** `MWh = MW × 0,25`, assumindo que cada valor é a potência média do intervalo de 15 minutos.
+- **Percentagem renovável:** renovável sobre a produção primária total (renovável, fóssil e outra). Exclui importação, exportação, consumo e armazenamento.
+
+## Limitações
+
+- A percentagem renovável é um indicador deste projeto e pode não coincidir com a metodologia oficial da REN.
+- O DAG não recupera dias em falta automaticamente (`catchup=False`).
+- Pensado para uso local: as credenciais são as de desenvolvimento.
+
+## Como executar
+
+Pré-requisitos: Docker Desktop e Git.
+
+```bash
+git clone https://github.com/<utilizador>/energy-pipeline-pt.git
+cd energy-pipeline-pt
+docker-compose up airflow-init
+docker-compose up -d
+```
+
+Abre o Airflow em http://localhost:8080 (`admin` / `admin`), ativa o DAG `energy_pipeline_pt` e executa-o.
+
+Para carregar os últimos 30 dias e transformar os dados:
+
+```bash
+docker-compose exec airflow-scheduler python -c "from ingestion.ren_client import run_ingestion; run_ingestion(days_back=30)"
+docker-compose exec airflow-scheduler dbt run --project-dir /opt/airflow/dbt/energy --profiles-dir /opt/airflow/dbt/energy
+```
+
+Documentação dbt (http://localhost:8081):
+
+```bash
+docker-compose exec airflow-scheduler dbt docs generate --project-dir /opt/airflow/dbt/energy --profiles-dir /opt/airflow/dbt/energy
+docker-compose exec airflow-scheduler dbt docs serve --project-dir /opt/airflow/dbt/energy --profiles-dir /opt/airflow/dbt/energy --port 8081
+```
+
+Dashboard: http://localhost:8501 (precisa de dados já carregados).
+
+## Estrutura do projeto
 
 ```
 energy-pipeline-pt/
-├── dags/                   # DAGs do Airflow
-├── ingestion/              # Scripts de extração REN
-├── dbt/                    # Projeto dbt
-│   └── models/
-│       ├── staging/        # Limpeza e tipagem
-│       └── marts/          # Agregações para consumo
-├── dashboard/              # App Streamlit
+├── app/app.py              # Dashboard Streamlit
+├── dags/                   # DAG do Airflow
+├── ingestion/              # Extração e carga dos dados da REN
+├── dbt/energy/
+│   ├── models/             # staging, intermediate, marts
+│   └── tests/              # Testes SQL próprios
 ├── data/                   # DuckDB local (não versionado)
+├── Dockerfile.streamlit
 ├── docker-compose.yml
 ├── requirements.txt
 └── README.md
 ```
 
-## Setup
+## Evolução possível para cloud (proposta, não implementada)
 
-### Pré-requisitos
-- Docker Desktop instalado e em execução
-- Git
+Esta secção descreve como o pipeline poderia passar para AWS.
 
-### Passos
+| Componente atual | Alternativa AWS | Motivo |
+|---|---|---|
+| Ficheiro DuckDB (raw) | Amazon S3 em Parquet, particionado por data | Separa armazenamento e computação |
+| Catálogo do DuckDB | AWS Glue Data Catalog | Metadados das tabelas sobre o S3 |
+| dbt + DuckDB | dbt + Amazon Athena | Serverless, adequado a um volume pequeno |
+| Ingestão local | AWS Lambda + Amazon EventBridge | Execução agendada sem servidor |
+| Credenciais locais | AWS IAM | Permissões mínimas por componente |
 
-1. **Clonar o repositório**
-```bash
-git clone https://github.com/teu-username/energy-pipeline-pt.git
-cd energy-pipeline-pt
-```
+**Alternativas consideradas**
 
-2. **Iniciar o Airflow**
-```bash
-docker-compose up airflow-init
-docker-compose up -d
-```
+- **Amazon Redshift** em vez de Athena: faria sentido com mais volume, mais utilizadores ou consultas frequentes. Para 1.440 registos por dia é sobredimensionado.
+- **Amazon MWAA** em vez de Airflow em Docker: reduz a operação, mas tem um custo contínuo difícil de justificar para um único DAG.
+- **Agendamento:** com EventBridge a disparar a Lambda, seria preciso decidir se o Airflow continua a orquestrar todo o fluxo (preferível, para haver um só ponto de controlo) ou se a ingestão fica independente.
 
-3. **Aceder ao Airflow UI**
+**Pontos a resolver numa migração**
 
-Abre http://localhost:8080 no browser.
-- Username: `admin`
-- Password: `admin`
+- Manter a idempotência, substituindo a partição do dia.
+- Evitar muitos ficheiros pequenos no S3, que prejudicam as consultas.
+- Adaptar SQL e configuração do dbt ao Athena.
+- Definir alertas de orçamento antes de criar recursos.
 
-4. **Ativar o DAG**
+## Próximos passos
 
-Na UI do Airflow, ativa o DAG `energy_pipeline_pt` e corre manualmente para testar.
+- [ ] GitHub Actions para executar os testes dbt
+- [ ] Migração gradual para AWS
 
-5. **Instalar dependências locais** (para dashboard e dbt)
-```bash
-pip install -r requirements.txt
-```
+## Fonte de dados
 
-## Fases de Desenvolvimento
-
-- [x] Fase 1 — Setup e infraestrutura
-- [x] Fase 2 — Ingestão REN API → DuckDB raw
-- [x] Fase 3 — Orquestração com Airflow
-- [ ] Fase 4 — Transformações com dbt
-- [ ] Fase 5 — Dashboard Streamlit
-- [ ] Fase 6 — CI/CD com GitHub Actions
-
-## Fonte de Dados
-
-[REN Datahub](https://datahub.ren.pt) — dados públicos de produção de energia elétrica em Portugal, disponíveis gratuitamente.
-
-## Decisões Técnicas
-
-**DuckDB em vez de PostgreSQL ou BigQuery**: para um projeto local sem custos de infraestrutura, o DuckDB oferece performance analítica excelente e zero configuração. A migração para BigQuery (free tier) é simples via dbt.
-
-**LocalExecutor no Airflow**: suficiente para um pipeline diário com poucos tasks. Simplifica o setup sem Redis/Celery.
-
-**dbt para transformações**: separa claramente a camada raw dos modelos analíticos, com testes e documentação integrados.
+[REN Data Hub](https://datahub.ren.pt), dados públicos de eletricidade em Portugal.
